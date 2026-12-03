@@ -1,0 +1,18 @@
+[package]
+name = "f75-probe"
+version = "0.1.0"
+edition = "2024"
+description = "Windows configurator for the AULA F75 keyboard"
+publish = false
+default-run = "f75-probe"
+
+[features]
+studio = ["dep:gpui"]
+
+[dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
+gpui = { version = "0.2.2", default-features = false, features = ["windows-manifest"], optional = true }
+
+[[bin]]
+name = "f75-studio"
+required-features = ["studio"]
