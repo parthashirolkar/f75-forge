@@ -47,7 +47,3 @@ cargo test -- --ignored                                   # wired hardware round
 - `src/lighting.rs`, `src/macros.rs`: palette and effects, onboard macros
 - `src/bin/f75-studio/`: the app
 - `docs/FEASIBILITY.md`: background research and protocol sources
-
-## Gotchas
-
-- Holding the knob for a few seconds switches the keyboard between modes. On our board it changed both what the knob controls (volume or brightness) and whether the F-row sends F1–F12 or media keys. This is the keyboard's own feature, not something this app does.
