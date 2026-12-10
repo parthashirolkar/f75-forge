@@ -1,0 +1,64 @@
+name: Release
+
+# PRs and pushes to main build, test and package (main also warms the cache tags restore from);
+# v* tags also publish.
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      # Real-time scanning of every file rustc writes slows Windows builds a lot.
+      - run: Set-MpPreference -DisableRealtimeMonitoring $true
+
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ("v$version" -cne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml version $version" }
+
+      # Tags can only restore main's cache, so only main saves one. Let main go green before tagging.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager@0.11.8
+
+      # The integration test target makes this build both release binaries the installer packages.
+      - run: cargo test --release --locked --features studio
+
+      # NSIS installer, per-user install (no admin), configured in Cargo.toml.
+      - run: cargo packager --release -f nsis
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          name: installer
+          path: target/packager/*-setup.exe
+
+  # Separate job so only tag builds, not PR code, ever hold a write token.
+  publish:
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" *-setup.exe -R "$GITHUB_REPOSITORY" --title "F75 Forge $GITHUB_REF_NAME" --generate-notes

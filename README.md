@@ -2,7 +2,7 @@
 
 An unofficial Windows configurator for the AULA F75 keyboard, written in Rust. It works over the USB cable or the 2.4 GHz receiver, so you don't need AULA's own driver (`OemDrv.exe`).
 
-Not affiliated with AULA. The protocol was worked out from public projects and by reverse engineering the vendor app; use at your own risk.
+> **Disclaimer:** F75 Forge is an independent, unofficial project. It is not affiliated with, endorsed by, or sponsored by AULA or its parent company. "AULA" and "F75" are trademarks of their respective owners and are used here only to name the hardware this app works with. Some interface icons are adapted from AULA's own configuration utility, and the app logo uses the AULA name; all rights in them belong to their owners. The protocol was worked out from public projects and by reverse engineering the vendor app for interoperability. Use at your own risk.
 
 ## What's in the box
 
@@ -39,6 +39,10 @@ cargo run -- --test-brightness backup.bin                 # save it, then test o
 cargo test                                                # unit tests
 cargo test -- --ignored                                   # wired hardware round trips; writes to the keyboard, then restores it
 ```
+
+## Releases
+
+Push a tag matching the `Cargo.toml` version (`git tag v0.1.0 && git push origin v0.1.0`). GitHub Actions builds and tests, packages a per-user NSIS installer with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) and publishes it as a GitHub release. To build the installer locally: `cargo install cargo-packager --version 0.11.8 --locked`, then `cargo build --release --features studio --bins`, then `cargo packager --release -f nsis`. Release builds need `fxc.exe` from the Windows SDK; set `GPUI_FXC_PATH` if it isn't on SDK 10.0.26100.
 
 ## Layout
 

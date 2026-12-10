@@ -48,6 +48,8 @@ static ICON_LIGHT: LazyLock<[Arc<Image>; 2]> = LazyLock::new(|| {
         png(include_bytes!("../../../assets/icons/light_on.png")),
     ]
 });
+static APP_ICON: LazyLock<Arc<Image>> =
+    LazyLock::new(|| png(include_bytes!("../../../assets/app/icon.png")));
 static ICON_READ: LazyLock<Arc<Image>> =
     LazyLock::new(|| png(include_bytes!("../../../assets/icons/read.png")));
 
@@ -882,14 +884,7 @@ impl Studio {
             .bg(rgb(RAIL))
             .border_r_1()
             .border_color(rgb(LINE))
-            .child(
-                div()
-                    .mb(px(14.))
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(AMBER))
-                    .child("F75"),
-            )
+            .child(img(APP_ICON.clone()).size(px(44.)).mb(px(14.)))
             .child(
                 item("nav-keys", "Keys", &ICON_KEYS, !self.lighting.open).on_click(cx.listener(
                     |this, _, _, cx| {
