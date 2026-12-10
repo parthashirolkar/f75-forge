@@ -13,6 +13,9 @@ studio = ["dep:gpui"]
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 gpui = { version = "0.2.2", default-features = false, features = ["windows-manifest"], optional = true }
 
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [[bin]]
 name = "f75-probe"
 path = "src/main.rs"
@@ -20,3 +23,15 @@ path = "src/main.rs"
 [[bin]]
 name = "f75-studio"
 required-features = ["studio"]
+
+# Installers: `cargo packager --release -f nsis` (Windows), later `-f deb,appimage` (Linux).
+[package.metadata.packager]
+product-name = "F75 Forge"
+identifier = "io.github.parthashirolkar.f75forge"
+description = "Configurator for the AULA F75 keyboard"
+out-dir = "target/packager"
+icons = ["assets/app/icon.png"]
+binaries = [{ path = "f75-studio", main = true }, { path = "f75-probe" }]
+
+[package.metadata.packager.nsis]
+installer-icon = "assets/app/icon.ico"
