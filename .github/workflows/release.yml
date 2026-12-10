@@ -32,9 +32,15 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-packager@0.11.8
+      # Prebuilt, pinned binary; Windows' own tar unpacks it (some runner images lack unzip).
+      - name: Install cargo-packager
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download cargo-packager-0.11.8 -R cargo-bins/cargo-quickinstall -p cargo-packager-0.11.8-x86_64-pc-windows-msvc.tar.gz -O $env:RUNNER_TEMP\cp.tgz
+          & "$env:SystemRoot\System32\tar.exe" -xzf $env:RUNNER_TEMP\cp.tgz -C $env:USERPROFILE\.cargo\bin
+          cargo packager --version
 
       # The integration test target makes this build both release binaries the installer packages.
       - run: cargo test --release --locked --features studio
