@@ -32,9 +32,15 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-packager@0.11.8
+      # Latest cargo-packager, prebuilt when available. binstall's installer unpacks with
+      # PowerShell, so it works on runner images that lack unzip.
+      - name: Install cargo-packager
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy Unrestricted -Scope Process
+          iex (iwr "https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.ps1" -UseBasicParsing).Content
+          cargo binstall -y cargo-packager
+          cargo packager --version
 
       # The integration test target makes this build both release binaries the installer packages.
       - run: cargo test --release --locked --features studio
