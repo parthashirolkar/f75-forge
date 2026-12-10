@@ -192,6 +192,8 @@ struct Studio {
     failed: bool,
     /// Whether the last read found the keyboard; writes that fail leave it set.
     detected: bool,
+    /// Whether the last successful read or apply went over the cable rather than the receiver.
+    wired: bool,
     status: String,
 }
 
@@ -640,6 +642,14 @@ impl Studio {
             .children(rows)
     }
 
+    /// Records the link an apply used; receiver links can't read macro memory.
+    fn set_link(&mut self, wired: bool) {
+        self.wired = wired;
+        if !wired {
+            self.macro_room = None;
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.busy = true;
         self.failed = false;
@@ -654,16 +664,17 @@ impl Studio {
             let palette =
                 f75_probe::lighting::read_palette(&device).map_err(|error| error.to_string());
             let room = macros::read(&device).ok().map(|store| macro_room(&store));
-            Ok::<_, Error>((config, maps, palette, room))
+            Ok::<_, Error>((config, maps, palette, room, device.wired()))
         });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok((config, maps, palette, room)) => {
+                    Ok((config, maps, palette, room, wired)) => {
                         this.macro_room = room;
                         this.detected = true;
+                        this.wired = wired;
                         this.keymaps = Some(maps);
                                                 let colors = palette.is_ok();
                         this.status = if this.lighting.load(config, palette) {
@@ -748,14 +759,15 @@ impl Studio {
                 }
                 return Err(format!("Key assignment failed ({error}). Original settings restored.").into());
             }
-                        Ok::<_, Error>((changed, room))
+                        Ok::<_, Error>((changed, room, device.wired()))
         });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok((map, room)) => {
+                    Ok((map, room, wired)) => {
+                        this.set_link(wired);
                         if room.is_some() {
                             this.macro_room = room;
                         }
@@ -907,7 +919,12 @@ impl Studio {
         } else if self.keymaps.is_none() {
             "Read the keyboard again before editing".to_string()
         } else {
-            "Wired USB".to_string()
+            if self.wired {
+                "Wired USB"
+            } else {
+                "2.4 GHz receiver"
+            }
+            .to_string()
         };
         div()
             .flex_shrink_0()
@@ -1361,7 +1378,11 @@ impl Studio {
         } else if !editable {
             "This key can't be changed here."
         } else if self.macro_tab && self.keymaps.is_some() && self.macro_room.is_none() {
-            "Macro memory couldn't be read. Read the keyboard again before applying a macro."
+            if self.wired {
+                "Macro memory couldn't be read. Read the keyboard again before applying a macro."
+            } else {
+                "Connect the USB cable to edit macros."
+            }
         } else if full && room == 0 {
             "The keyboard's macro memory is full."
         } else if full {

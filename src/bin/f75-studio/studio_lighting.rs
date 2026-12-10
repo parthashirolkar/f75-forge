@@ -407,15 +407,16 @@ impl Studio {
                     (palette, config) => Err((format!("Lighting apply failed ({error}). Restore results: palette {palette:?}, settings {config:?}. See backups.").into(), true)),
                 };
             }
-                                    Ok::<_, (Error, bool)>((verified, unread))
+                                    Ok::<_, (Error, bool)>((verified, unread, device.wired()))
         });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok((verified, unread)) => {
+                    Ok((verified, unread, wired)) => {
                         this.detected = true;
+                        this.set_link(wired);
                         this.lighting.update_config(config);
                         if verified {
                             // Apply just read and verified the palette.

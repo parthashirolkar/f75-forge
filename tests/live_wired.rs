@@ -5,6 +5,7 @@ use f75_probe::{lighting, write_and_verify};
 #[ignore = "writes and restores wired F75 lighting"]
 fn lighting_round_trip() -> Result<(), Error> {
     let (device, original) = connect(|message| eprintln!("{message}"))?;
+    assert!(device.wired(), "connect the F75 by cable for this test");
     let palette = lighting::read_palette(&device)?;
     let backup = std::env::temp_dir().join(format!("f75-lighting-{}", std::process::id()));
     std::fs::create_dir(&backup)?;
@@ -34,6 +35,7 @@ fn lighting_round_trip() -> Result<(), Error> {
 #[ignore = "writes and restores a wired F75"]
 fn wired_round_trip() -> Result<(), Error> {
     let (device, _) = connect(|_| {})?;
+    assert!(device.wired(), "connect the F75 by cable for this test");
     let original = read_keymap(&device, true)?;
     let base = read_keymap(&device, false)?;
     let backup = std::env::temp_dir().join(format!("f75-live-{}", std::process::id()));

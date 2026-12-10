@@ -4,8 +4,21 @@ use std::time::Duration;
 
 use hidapi::{HidApi, HidDevice};
 
+mod dongle;
 pub mod lighting;
 pub mod macros;
+
+/// An open F75 protocol channel: wired feature reports or the 2.4 GHz receiver.
+pub struct Device {
+    hid: HidDevice,
+    dongle: bool,
+}
+
+impl Device {
+    pub fn wired(&self) -> bool {
+        !self.dongle
+    }
+}
 
 pub const CONFIG_SIZE: usize = 128;
 pub type Config = [u8; CONFIG_SIZE];
@@ -23,7 +36,19 @@ fn config_payload(reply: &[u8]) -> Option<Config> {
     None
 }
 
-pub fn read_config(device: &HidDevice) -> Result<Config, Error> {
+pub fn read_config(device: &Device) -> Result<Config, Error> {
+    if device.dongle {
+        let mut config = [0; CONFIG_SIZE];
+        if dongle::read(&device.hid, 0x44, 0, &mut config)? == CONFIG_SIZE
+            && config.ends_with(&[0x5a, 0xa5])
+        {
+            return Ok(config);
+        }
+        return Err(
+            io::Error::new(io::ErrorKind::InvalidData, "no valid configuration reply").into(),
+        );
+    }
+    let device = &device.hid;
     let mut reply = [0; REPORT_SIZE];
     reply[0] = REPORT_ID;
     device.get_feature_report(&mut reply)?;
@@ -42,7 +67,15 @@ pub fn read_config(device: &HidDevice) -> Result<Config, Error> {
     Err(io::Error::new(io::ErrorKind::InvalidData, "no valid configuration reply").into())
 }
 
-pub fn read_keymap(device: &HidDevice, fn_layer: bool) -> Result<Keymap, Error> {
+pub fn read_keymap(device: &Device, fn_layer: bool) -> Result<Keymap, Error> {
+    if device.dongle {
+        let mut map = [0; 504];
+        if dongle::read(&device.hid, 0x41, u8::from(fn_layer), &mut map)? != map.len() {
+            return Err("The receiver returned a short keymap.".into());
+        }
+        return Ok(map);
+    }
+    let device = &device.hid;
     let header = [REPORT_ID, 0x83, u8::from(fn_layer), 0, 1, 0, 0xf8, 1];
     let (reply, length) = read_report(device, header)?;
     parse_keymap(reply.get(..length).unwrap_or_default(), &header)
@@ -60,13 +93,17 @@ fn read_report(device: &HidDevice, header: [u8; 8]) -> Result<([u8; REPORT_SIZE]
     Ok((reply, length))
 }
 
-pub fn write_keymap(device: &HidDevice, fn_layer: bool, map: &Keymap) -> Result<(), Error> {
-    // Wired 0x03 writes the 504-byte map and a signature at the end of the report.
-    let mut report = [0; REPORT_SIZE];
-    report[..8].copy_from_slice(&[REPORT_ID, 3, u8::from(fn_layer), 0, 1, 0, 0xf8, 1]);
-    report[8..512].copy_from_slice(map);
-    report[518..].copy_from_slice(&[0x5a, 0xa5]);
-    device.send_feature_report(&report)?;
+pub fn write_keymap(device: &Device, fn_layer: bool, map: &Keymap) -> Result<(), Error> {
+    if device.dongle {
+        dongle::write(&device.hid, 0x01, u8::from(fn_layer), map)?;
+    } else {
+        // Wired 0x03 writes the 504-byte map and a signature at the end of the report.
+        let mut report = [0; REPORT_SIZE];
+        report[..8].copy_from_slice(&[REPORT_ID, 3, u8::from(fn_layer), 0, 1, 0, 0xf8, 1]);
+        report[8..512].copy_from_slice(map);
+        report[518..].copy_from_slice(&[0x5a, 0xa5]);
+        device.hid.send_feature_report(&report)?;
+    }
     thread::sleep(Duration::from_millis(150));
     if &read_keymap(device, fn_layer)? != map {
         return Err("Keymap readback differs from the requested layer.".into());
@@ -82,20 +119,31 @@ fn parse_keymap(reply: &[u8], header: &[u8; 8]) -> Option<Keymap> {
     None
 }
 
-pub fn connect(mut log: impl FnMut(&str)) -> Result<(HidDevice, Config), Error> {
+pub fn connect(mut log: impl FnMut(&str)) -> Result<(Device, Config), Error> {
     let api = HidApi::new()?;
     let mut selected = None;
-    for info in api.device_list().filter(|info| {
-        info.vendor_id() == 0x258a && info.product_id() == 0x010c && info.usage_page() >= 0xff00
-    }) {
+    for info in api.device_list() {
+        let ids = (info.vendor_id(), info.product_id());
+        let wired = ids == (0x258a, 0x010c) && info.usage_page() >= 0xff00;
+        // OemDrv's CDev3632 channel: report 0x13, 20-byte input/output, usage FF02:2.
+        let dongle = ids == (0x3554, 0xfa09) && (info.usage_page(), info.usage()) == (0xff02, 2);
+        if !wired && !dongle {
+            continue;
+        }
         let path = info.path().to_string_lossy();
-        let result = info
-            .open_device(&api)
-            .map_err(Error::from)
-            .and_then(|device| {
-                let config = read_config(&device)?;
-                Ok((device, config))
-            });
+        let result = info.open_device(&api).map_err(Error::from).and_then(|hid| {
+            let device = Device { hid, dongle };
+            if dongle {
+                // Other AULA boards share this receiver; OemDrv matches KB.ini's Psd=3,0,0,0,0,cd.
+                let mut psd = [0; 14];
+                let length = dongle::read(&device.hid, 0x05, 0, &mut psd)?;
+                if !psd[..length].starts_with(&[3, 0, 0, 0, 0, 0xcd]) {
+                    return Err("the receiver is paired with a different keyboard".into());
+                }
+            }
+            let config = read_config(&device)?;
+            Ok((device, config))
+        });
         match result {
             Ok(candidate) => {
                 log(&format!("Validated configuration on {path}"));
@@ -107,7 +155,7 @@ pub fn connect(mut log: impl FnMut(&str)) -> Result<(HidDevice, Config), Error> 
         }
     }
     selected.ok_or_else(|| {
-        "No wired F75 responded. Check the USB cable and close the AULA utility.".into()
+        "No F75 responded. Check the cable or wake the keyboard on its receiver, and close the AULA utility.".into()
     })
 }
 
@@ -124,12 +172,19 @@ pub fn brightness_slot(config: &Config) -> Result<usize, &'static str> {
     Ok(offset)
 }
 
-pub fn write_and_verify(device: &HidDevice, config: &Config) -> Result<(), Error> {
-    let mut request = [0; REPORT_SIZE];
-    request[..8].copy_from_slice(&READ_HEADER);
-    request[1] = 0x04;
-    request[8..8 + CONFIG_SIZE].copy_from_slice(config);
-    device.send_feature_report(&request)?;
+pub fn write_and_verify(device: &Device, config: &Config) -> Result<(), Error> {
+    if !config.ends_with(&[0x5a, 0xa5]) {
+        return Err("Refusing to write a configuration block without its signature.".into());
+    }
+    if device.dongle {
+        dongle::write(&device.hid, 0x04, 0, config)?;
+    } else {
+        let mut request = [0; REPORT_SIZE];
+        request[..8].copy_from_slice(&READ_HEADER);
+        request[1] = 0x04;
+        request[8..8 + CONFIG_SIZE].copy_from_slice(config);
+        device.hid.send_feature_report(&request)?;
+    }
     thread::sleep(Duration::from_millis(450));
     if &read_config(device)? != config {
         return Err("Configuration readback differs from the requested block.".into());

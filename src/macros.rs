@@ -1,12 +1,18 @@
 use std::{thread, time::Duration};
 
-use hidapi::HidDevice;
+use crate::{Device, Error, REPORT_ID, REPORT_SIZE, read_report};
 
-use crate::{Error, REPORT_ID, REPORT_SIZE, read_report};
+// OemDrv's receiver driver can upload macros (0x03) but has no command to read them,
+// so append-and-verify only works over the cable.
+const WIRED_ONLY: &str = "Macros can only be edited over the USB cable.";
 
 pub type Store = [u8; 4096];
 
-pub fn read(device: &HidDevice) -> Result<Store, Error> {
+pub fn read(device: &Device) -> Result<Store, Error> {
+    if device.dongle {
+        return Err(WIRED_ONLY.into());
+    }
+    let device = &device.hid;
     let mut store = [0; 4096];
     for (chunk, bytes) in store.as_chunks_mut::<512>().0.iter_mut().enumerate() {
         let header = [REPORT_ID, 0x85, 0, 0, 8, chunk as u8, 0, 2];
@@ -19,12 +25,15 @@ pub fn read(device: &HidDevice) -> Result<Store, Error> {
     Ok(store)
 }
 
-pub fn write(device: &HidDevice, store: &Store) -> Result<(), Error> {
+pub fn write(device: &Device, store: &Store) -> Result<(), Error> {
+    if device.dongle {
+        return Err(WIRED_ONLY.into());
+    }
     for (chunk, bytes) in store.as_chunks::<512>().0.iter().enumerate() {
         let mut report = [0; REPORT_SIZE];
         report[..8].copy_from_slice(&[REPORT_ID, 5, 0, 0, 8, chunk as u8, 0, 2]);
         report[8..].copy_from_slice(bytes);
-        device.send_feature_report(&report)?;
+        device.hid.send_feature_report(&report)?;
         thread::sleep(Duration::from_millis(30));
     }
     thread::sleep(Duration::from_millis(150));

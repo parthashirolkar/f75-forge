@@ -1,8 +1,6 @@
 use std::{thread, time::Duration};
 
-use hidapi::HidDevice;
-
-use crate::{Config, Error, REPORT_SIZE, read_report};
+use crate::{Config, Device, Error, REPORT_SIZE, dongle, read_report};
 
 pub type Palette = [u8; 512];
 
@@ -94,9 +92,19 @@ fn palette_offset(effect: Effect, index: u8) -> usize {
 }
 
 const PALETTE_HEADER: [u8; 8] = [6, 0x8a, 0, 0, 1, 0, 0, 2];
+/// The receiver's LED RGB table: the same 21-byte-per-effect layout, without the signature.
+const DONGLE_PALETTE: usize = 490;
 
-pub fn read_palette(device: &HidDevice) -> Result<Palette, Error> {
-    let (report, length) = read_report(device, PALETTE_HEADER)?;
+pub fn read_palette(device: &Device) -> Result<Palette, Error> {
+    if device.dongle {
+        let mut palette = [0; 512];
+        let length = dongle::read(&device.hid, 0x49, 0, &mut palette[..DONGLE_PALETTE])?;
+        if length != DONGLE_PALETTE {
+            return Err(format!("Invalid lighting palette reply ({length} bytes).").into());
+        }
+        return Ok(palette);
+    }
+    let (report, length) = read_report(&device.hid, PALETTE_HEADER)?;
     // Firmware may omit the four padded bytes after the signature.
     if !(516..=520).contains(&length)
         || !report.starts_with(&PALETTE_HEADER)
@@ -107,12 +115,22 @@ pub fn read_palette(device: &HidDevice) -> Result<Palette, Error> {
     Ok(report[8..].try_into()?)
 }
 
-pub fn write_palette(device: &HidDevice, palette: &Palette) -> Result<(), Error> {
-    let mut report = [0; REPORT_SIZE];
-    report[..8].copy_from_slice(&PALETTE_HEADER);
-    report[1] = 0x0a;
-    report[8..].copy_from_slice(palette);
-    device.send_feature_report(&report)?;
+pub fn write_palette(device: &Device, palette: &Palette) -> Result<(), Error> {
+    if device.dongle {
+        if palette[DONGLE_PALETTE..].iter().any(|&byte| byte != 0) {
+            return Err("This palette came from a wired read; read it over the receiver.".into());
+        }
+        dongle::write(&device.hid, 0x09, 0, &palette[..DONGLE_PALETTE])?;
+    } else {
+        if palette[506..508] != [0x5a, 0xa5] {
+            return Err("This palette came from a receiver read; read it over the cable.".into());
+        }
+        let mut report = [0; REPORT_SIZE];
+        report[..8].copy_from_slice(&PALETTE_HEADER);
+        report[1] = 0x0a;
+        report[8..].copy_from_slice(palette);
+        device.hid.send_feature_report(&report)?;
+    }
     thread::sleep(Duration::from_millis(150));
     if read_palette(device)? != *palette {
         return Err("The keyboard returned a different lighting palette.".into());
