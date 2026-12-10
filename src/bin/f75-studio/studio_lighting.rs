@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use f75_probe::lighting::{self, EFFECTS, Effect, Palette};
+use f75_forge::lighting::{self, EFFECTS, Effect, Palette};
 
 use super::*;
 

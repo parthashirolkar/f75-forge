@@ -1,4 +1,4 @@
-use f75_probe::{Config, Error, brightness_slot, connect, read_config, write_and_verify};
+use f75_forge::{Config, Error, brightness_slot, connect, read_config, write_and_verify};
 use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn brightness_test_edits_only_the_active_effect_slot() {
-        let mut original = [0; f75_probe::CONFIG_SIZE];
+        let mut original = [0; f75_forge::CONFIG_SIZE];
         original[10] = 11;
         original[78] = 9;
         original[79] = 0x47;

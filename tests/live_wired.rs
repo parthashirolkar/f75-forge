@@ -1,5 +1,5 @@
-use f75_probe::{Error, connect, macros, read_keymap, write_keymap};
-use f75_probe::{lighting, write_and_verify};
+use f75_forge::{Error, connect, macros, read_keymap, write_keymap};
+use f75_forge::{lighting, write_and_verify};
 
 #[test]
 #[ignore = "writes and restores wired F75 lighting"]

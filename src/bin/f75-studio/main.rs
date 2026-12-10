@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use f75_probe::{
+use f75_forge::{
     Config, Error, Keymap, connect, macros, read_keymap, write_and_verify, write_keymap,
 };
 
@@ -662,7 +662,7 @@ impl Studio {
                 read_keymap(&device, true).map_err(|error| error.to_string()),
             ];
             let palette =
-                f75_probe::lighting::read_palette(&device).map_err(|error| error.to_string());
+                f75_forge::lighting::read_palette(&device).map_err(|error| error.to_string());
             let room = macros::read(&device).ok().map(|store| macro_room(&store));
             Ok::<_, Error>((config, maps, palette, room, device.wired()))
         });

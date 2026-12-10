@@ -1269,7 +1269,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "f75-probe"
+name = "f75-forge"
 version = "0.1.0"
 dependencies = [
  "gpui",
