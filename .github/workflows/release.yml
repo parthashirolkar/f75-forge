@@ -15,6 +15,9 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
+      # Real-time scanning of every file rustc writes slows Windows builds a lot.
+      - run: Set-MpPreference -DisableRealtimeMonitoring $true
+
       - uses: actions/checkout@v4
 
       - name: Check tag matches Cargo.toml version
