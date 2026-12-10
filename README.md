@@ -42,7 +42,7 @@ cargo test -- --ignored                                   # wired hardware round
 
 ## Releases
 
-Push a tag matching the `Cargo.toml` version (`git tag v0.1.0 && git push origin v0.1.0`). GitHub Actions builds and tests, packages a per-user NSIS installer with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) and publishes it as a GitHub release. To build the installer locally: `cargo install cargo-packager --version 0.11.8 --locked`, then `cargo build --release --features studio --bins`, then `cargo packager --release -f nsis`. Release builds need `fxc.exe` from the Windows SDK; set `GPUI_FXC_PATH` if it isn't on SDK 10.0.26100.
+Push a tag matching the `Cargo.toml` version (`git tag v0.1.0 && git push origin v0.1.0`). GitHub Actions builds and tests, packages a per-user NSIS installer with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) and publishes it as a GitHub release. To build the installer locally: `cargo install cargo-packager --locked`, then `cargo build --release --features studio --bins`, then `cargo packager --release -f nsis`. Release builds need `fxc.exe` from the Windows SDK; set `GPUI_FXC_PATH` if it isn't on SDK 10.0.26100.
 
 ## Layout
 

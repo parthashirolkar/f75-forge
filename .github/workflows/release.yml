@@ -32,14 +32,14 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Prebuilt, pinned binary; Windows' own tar unpacks it (some runner images lack unzip).
+      # Latest cargo-packager, prebuilt when available. binstall's installer unpacks with
+      # PowerShell, so it works on runner images that lack unzip.
       - name: Install cargo-packager
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download cargo-packager-0.11.8 -R cargo-bins/cargo-quickinstall -p cargo-packager-0.11.8-x86_64-pc-windows-msvc.tar.gz -O $env:RUNNER_TEMP\cp.tgz
-          & "$env:SystemRoot\System32\tar.exe" -xzf $env:RUNNER_TEMP\cp.tgz -C $env:USERPROFILE\.cargo\bin
+          Set-ExecutionPolicy Unrestricted -Scope Process
+          iex (iwr "https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.ps1" -UseBasicParsing).Content
+          cargo binstall -y cargo-packager
           cargo packager --version
 
       # The integration test target makes this build both release binaries the installer packages.
