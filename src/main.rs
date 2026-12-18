@@ -23,10 +23,23 @@ fn brightness_change(mut config: Config) -> Result<Config, &'static str> {
 
 fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1);
-    let usage = "usage: f75-probe [--test-brightness] <new-backup.bin>";
+    let usage = if cfg!(target_os = "linux") {
+        "usage: f75-probe [--test-brightness] <new-backup.bin>\n       f75-probe --grant-access"
+    } else {
+        "usage: f75-probe [--test-brightness] <new-backup.bin>"
+    };
     let Some(first) = args.next() else {
         return Err(usage.into());
     };
+    #[cfg(target_os = "linux")]
+    if first == "--grant-access" {
+        f75_forge::access::install_rule()?;
+        println!(
+            "Installed {}. Replug the receiver if it still isn't found.",
+            f75_forge::access::RULE_PATH
+        );
+        return Ok(());
+    }
     let test_brightness = first == "--test-brightness";
     let output = if test_brightness {
         args.next().ok_or(usage)?

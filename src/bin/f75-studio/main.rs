@@ -4,7 +4,7 @@ use gpui::{prelude::*, *};
 use std::collections::HashMap;
 use std::io::Write;
 use std::ops::RangeInclusive;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use f75_forge::{
@@ -12,6 +12,10 @@ use f75_forge::{
 };
 
 mod studio_lighting;
+mod update;
+
+/// Interface font, picked at startup from what the system has.
+static UI_FONT: OnceLock<SharedString> = OnceLock::new();
 
 // Warm graphite neutrals, with the amber of the F75's own accent caps as the only accent.
 const BG: u32 = 0x171513;
@@ -197,6 +201,18 @@ struct Studio {
     /// Whether the last successful read or apply went over the cable rather than the receiver.
     wired: bool,
     status: String,
+    /// Linux: the F75 is present but its hidraw node needs the udev rule.
+    needs_access: bool,
+    update: UpdateState,
+}
+
+#[derive(Default)]
+enum UpdateState {
+    #[default]
+    None,
+    Available(Arc<cargo_packager_updater::Update>),
+    Installing(String),
+    Failed(String),
 }
 
 #[derive(Clone)]
@@ -312,11 +328,24 @@ fn describe(slot: &[u8]) -> String {
     }
 }
 
+/// `%LOCALAPPDATA%\\F75 Studio\\Backups` on Windows, `$XDG_DATA_HOME/f75-forge/backups`
+/// (usually `~/.local/share/f75-forge/backups`) on Linux.
+fn backup_folder() -> Result<std::path::PathBuf, Error> {
+    use std::path::PathBuf;
+    if cfg!(windows) {
+        let folder = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable.")?;
+        return Ok(PathBuf::from(folder).join("F75 Studio").join("Backups"));
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))
+        .ok_or("HOME is unavailable.")?;
+    Ok(data.join("f75-forge").join("backups"))
+}
+
 fn save_backup(kind: &str, data: &[u8]) -> Result<(), Error> {
-    let folder = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable.")?;
-    let folder = std::path::PathBuf::from(folder)
-        .join("F75 Studio")
-        .join("Backups");
+    let folder = backup_folder()?;
     std::fs::create_dir_all(&folder)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let mut file = std::fs::OpenOptions::new()
@@ -674,6 +703,7 @@ impl Studio {
                 this.busy = false;
                 match result {
                     Ok((config, maps, palette, room, wired)) => {
+                        this.needs_access = false;
                         this.macro_room = room;
                         this.detected = true;
                         this.wired = wired;
@@ -689,6 +719,10 @@ impl Studio {
                         .into();
                     }
                     Err(error) => {
+                        #[cfg(target_os = "linux")]
+                        {
+                            this.needs_access = f75_forge::access::is_access_denied(&error);
+                        }
                         this.keymaps = None;
                         this.detected = false;
                         // The lighting baseline stays: applying re-checks the keyboard first.
@@ -700,6 +734,133 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn grant_access(&mut self, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.status = "Waiting for permission…".into();
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async { f75_forge::access::install_rule() });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => this.refresh(cx),
+                    Err(error) => {
+                        this.status = error.to_string();
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn check_update(&mut self, cx: &mut Context<Self>) {
+        if !update::supported() {
+            return;
+        }
+        let task = cx.background_executor().spawn(async { update::check() });
+        cx.spawn(async move |view, cx| {
+            // Offline or rate limited: say nothing, the next launch checks again.
+            if let Ok(Some(found)) = task.await {
+                let _ = view.update(cx, |this, cx| {
+                    this.update = UpdateState::Available(Arc::new(found));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateState::Available(found) = &self.update else {
+            return;
+        };
+        // Never quit in the middle of a keyboard write.
+        if self.busy {
+            return;
+        }
+        let found = found.clone();
+        self.busy = true;
+        self.update = UpdateState::Installing(found.version.clone());
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { update::install(&found).map(|()| found) });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |this, cx| match result {
+                Ok(_) => cx.quit(),
+                Err(error) => {
+                    this.busy = false;
+                    this.update = UpdateState::Failed(format!("Update failed: {error}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_update_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let message = match &self.update {
+            UpdateState::None => return None,
+            UpdateState::Available(found) => format!("F75 Forge {} is available.", found.version),
+            UpdateState::Installing(version) => format!("Downloading F75 Forge {version}…"),
+            UpdateState::Failed(error) => error.clone(),
+        };
+        let available = matches!(self.update, UpdateState::Available(_));
+        let failed = matches!(self.update, UpdateState::Failed(_));
+        Some(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .px(px(28.))
+                .py(px(8.))
+                .bg(rgb(if failed { 0x3a1f19 } else { 0x2b2210 }))
+                .border_b_1()
+                .border_color(rgb(if failed { 0x5a2e24 } else { 0x4a3a18 }))
+                .text_size(px(13.))
+                .text_color(rgb(if failed { DANGER } else { TEXT }))
+                .child(div().min_w_0().child(message))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .when(available, |el| {
+                            el.child(
+                                button(
+                                    "install-update",
+                                    "Install and restart",
+                                    Tone::Primary,
+                                    !self.busy,
+                                )
+                                .when(!self.busy, |b| {
+                                    b.on_click(
+                                        cx.listener(|this, _, _, cx| this.install_update(cx)),
+                                    )
+                                }),
+                            )
+                        })
+                        .when(available || failed, |el| {
+                            el.child(
+                                button("dismiss-update", "Later", Tone::Ghost, true).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.update = UpdateState::None;
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                        }),
+                ),
+        )
     }
 
     fn apply_key(&mut self, cx: &mut Context<Self>) {
@@ -972,6 +1133,19 @@ impl Studio {
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .child(self.status.clone()),
+                        )
+                    })
+                    .when(self.needs_access, |el| {
+                        el.child(
+                            button("grant", "Grant access", Tone::Primary, !self.busy).when(
+                                !self.busy,
+                                |b| {
+                                    b.on_click(cx.listener(|_this, _, _, _cx| {
+                                        #[cfg(target_os = "linux")]
+                                        _this.grant_access(_cx);
+                                    }))
+                                },
+                            ),
                         )
                     })
                     .child(
@@ -1607,7 +1781,7 @@ impl Render for Studio {
             .flex()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
-            .font_family("Segoe UI")
+            .font_family(UI_FONT.get().cloned().unwrap_or_else(|| "Segoe UI".into()))
             .on_mouse_move(
                 cx.listener(|this, event: &MouseMoveEvent, _, cx| this.drag_control(event, cx)),
             )
@@ -1623,6 +1797,7 @@ impl Render for Studio {
                     .flex()
                     .flex_col()
                     .child(self.render_header(cx))
+                    .children(self.render_update_banner(cx))
                     .when(self.failed && self.detected, |el| {
                         el.child(
                             div()
@@ -1647,6 +1822,7 @@ impl Render for Studio {
 
 fn main() {
     Application::new().run(|cx: &mut App| {
+        let _ = UI_FONT.set(ui_font(cx));
         // Fit short displays, such as 1080p at 150% or 200% scaling.
         let screen = cx
             .primary_display()
@@ -1671,12 +1847,15 @@ fn main() {
                     title: Some("F75 Studio".into()),
                     ..Default::default()
                 }),
+                // Wayland matches this to the AppImage's f75-studio.desktop for the window icon.
+                app_id: Some("f75-studio".into()),
                 ..Default::default()
             },
             |_, cx| {
                 cx.new(|cx| {
                     let mut studio = Studio::default();
                     studio.refresh(cx);
+                    studio.check_update(cx);
                     studio
                 })
             },
@@ -1687,4 +1866,25 @@ fn main() {
             cx.quit();
         }
     });
+}
+
+fn ui_font(cx: &App) -> SharedString {
+    if cfg!(windows) {
+        return "Segoe UI".into();
+    }
+    // Linux has no single UI font: take the first common sans the system has.
+    let installed = cx.text_system().all_font_names();
+    [
+        "Adwaita Sans",
+        "Cantarell",
+        "Inter",
+        "Noto Sans",
+        "Ubuntu",
+        "DejaVu Sans",
+        "Liberation Sans",
+    ]
+    .into_iter()
+    .find(|name| installed.iter().any(|font| font == name))
+    .unwrap_or(".SystemUIFont")
+    .into()
 }
