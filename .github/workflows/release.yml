@@ -1,7 +1,7 @@
 name: Release
 
 # PRs and pushes to main build, test and package (main also warms the cache tags restore from);
-# v* tags also publish.
+# v* tags also sign the packages and publish them with the updater manifest.
 on:
   pull_request:
   push:
@@ -46,17 +46,80 @@ jobs:
       - run: cargo test --release --locked --features studio
 
       # NSIS installer, per-user install (no admin), configured in Cargo.toml.
-      - run: cargo packager --release -f nsis
+      - if: "!startsWith(github.ref, 'refs/tags/')"
+        run: cargo packager --release -f nsis
+
+      # Tags only, so PR code never sees the key: also writes the .sig the in-app updater checks.
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: cargo packager --release -f nsis
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATER_PRIVATE_KEY_PASSWORD }}
 
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          name: installer
-          path: target/packager/*-setup.exe
+          name: windows
+          path: |
+            target/packager/*-setup.exe
+            target/packager/*-setup.exe.sig
+          if-no-files-found: error
+
+  linux:
+    # The oldest supported runner: the AppImage links against this glibc (2.35), so it runs on
+    # any distro at least as new (Debian 12, Ubuntu 22.04, Fedora 36 and later).
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"; exit 1; }
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libudev-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev \
+            libfontconfig-dev libfreetype-dev libvulkan-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-packager
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y cargo-packager
+          cargo packager --version
+
+      - run: cargo test --release --locked --features studio
+
+      - run: ./scripts/appimage-tools.sh
+
+      - if: "!startsWith(github.ref, 'refs/tags/')"
+        run: cargo packager --release -f appimage
+
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: cargo packager --release -f appimage
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATER_PRIVATE_KEY_PASSWORD }}
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          name: linux
+          path: |
+            target/packager/*.AppImage
+            target/packager/*.AppImage.sig
+          if-no-files-found: error
 
   # Separate job so only tag builds, not PR code, ever hold a write token.
   publish:
-    needs: windows
+    needs: [windows, linux]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -64,7 +127,29 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: installer
+          merge-multiple: true
+
+      # The in-app updater reads releases/latest/download/latest.json: each platform's package
+      # URL and the contents of its .sig.
+      - name: Write updater manifest
+        run: |
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          exe=$(ls *-setup.exe)
+          appimage=$(ls *.AppImage)
+          jq -n \
+            --arg version "${GITHUB_REF_NAME#v}" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg notes "https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME" \
+            --arg exe_url "$base/$exe" --rawfile exe_sig "$exe.sig" \
+            --arg appimage_url "$base/$appimage" --rawfile appimage_sig "$appimage.sig" \
+            '{version: $version, pub_date: $date, notes: $notes, platforms: {
+              "windows-x86_64": {url: $exe_url, signature: $exe_sig, format: "nsis"},
+              "linux-x86_64": {url: $appimage_url, signature: $appimage_sig, format: "appimage"}
+            }}' > latest.json
+          cat latest.json
+
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" *-setup.exe -R "$GITHUB_REPOSITORY" --title "F75 Forge $GITHUB_REF_NAME" --generate-notes
+        run: |
+          gh release create "$GITHUB_REF_NAME" *-setup.exe *.AppImage *.sig latest.json \
+            -R "$GITHUB_REPOSITORY" --title "F75 Forge $GITHUB_REF_NAME" --generate-notes

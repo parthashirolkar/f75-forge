@@ -1,17 +1,30 @@
 [package]
 name = "f75-forge"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
-description = "Windows configurator for the AULA F75 keyboard, wired or over its 2.4 GHz receiver"
+description = "Configurator for the AULA F75 keyboard on Windows and Linux, wired or over its 2.4 GHz receiver"
+repository = "https://github.com/parthashirolkar/f75-forge"
 publish = false
 default-run = "f75-probe"
 
 [features]
-studio = ["dep:gpui"]
+studio = ["dep:gpui", "dep:cargo-packager-updater"]
 
 [dependencies]
+cargo-packager-updater = { version = "0.2.3", optional = true }
+
+[target.'cfg(windows)'.dependencies]
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 gpui = { version = "0.2.2", default-features = false, features = ["windows-manifest"], optional = true }
+
+# hidraw backend: works with the kernel's generic HID driver, no libusb detach needed.
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-static-hidraw"] }
+gpui = { version = "0.2.2", default-features = false, features = ["wayland", "x11", "font-kit"], optional = true }
+
+# gpui's tar dependency pins xattr 0.2, which doesn't build against libc >= 0.2.190.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }
 
 [build-dependencies]
 embed-resource = "3.0.12"
@@ -24,14 +37,20 @@ path = "src/main.rs"
 name = "f75-studio"
 required-features = ["studio"]
 
-# Installers: `cargo packager --release -f nsis` (Windows), later `-f deb,appimage` (Linux).
+# Installers: `cargo packager --release -f nsis` (Windows), `cargo packager --release -f appimage` (Linux).
+# With CARGO_PACKAGER_SIGN_PRIVATE_KEY set, each package gets a `.sig` for the in-app updater.
 [package.metadata.packager]
 product-name = "F75 Forge"
 identifier = "io.github.parthashirolkar.f75forge"
 description = "Configurator for the AULA F75 keyboard"
+category = "Utility"
 out-dir = "target/packager"
 icons = ["assets/app/icon.png"]
 binaries = [{ path = "f75-studio", main = true }, { path = "f75-probe" }]
 
 [package.metadata.packager.nsis]
 installer-icon = "assets/app/icon.ico"
+
+# libudev must match the host's udevd, and every systemd distro ships it.
+[package.metadata.packager.appimage]
+excluded-libraries = ["libudev.so*"]

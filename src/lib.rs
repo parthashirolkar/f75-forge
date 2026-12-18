@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use hidapi::{HidApi, HidDevice};
 
+#[cfg(target_os = "linux")]
+pub mod access;
 mod dongle;
 pub mod lighting;
 pub mod macros;
@@ -122,15 +124,27 @@ fn parse_keymap(reply: &[u8], header: &[u8; 8]) -> Option<Keymap> {
 pub fn connect(mut log: impl FnMut(&str)) -> Result<(Device, Config), Error> {
     let api = HidApi::new()?;
     let mut selected = None;
+    let mut tried = Vec::new();
+    #[cfg(target_os = "linux")]
+    let mut denied = false;
     for info in api.device_list() {
         let ids = (info.vendor_id(), info.product_id());
         let wired = ids == (0x258a, 0x010c) && info.usage_page() >= 0xff00;
         // OemDrv's CDev3632 channel: report 0x13, 20-byte input/output, usage FF02:2.
         let dongle = ids == (0x3554, 0xfa09) && (info.usage_page(), info.usage()) == (0xff02, 2);
-        if !wired && !dongle {
+        // On Linux one hidraw node carries every top-level collection of an interface, so
+        // several matching collections share a path. Open each path once.
+        if !wired && !dongle || tried.contains(&info.path()) {
             continue;
         }
+        tried.push(info.path());
         let path = info.path().to_string_lossy();
+        #[cfg(target_os = "linux")]
+        if access::denied(&path) {
+            log(&format!("Skipped {path} (permission denied)"));
+            denied = true;
+            continue;
+        }
         let result = info.open_device(&api).map_err(Error::from).and_then(|hid| {
             let device = Device { hid, dongle };
             if dongle {
@@ -154,8 +168,17 @@ pub fn connect(mut log: impl FnMut(&str)) -> Result<(Device, Config), Error> {
             Err(error) => log(&format!("Skipped {path} ({error})")),
         }
     }
+    #[cfg(target_os = "linux")]
+    if selected.is_none() && denied {
+        return Err(access::AccessDenied.into());
+    }
     selected.ok_or_else(|| {
-        "No F75 responded. Check the cable or wake the keyboard on its receiver, and close the AULA utility.".into()
+        if cfg!(windows) {
+            "No F75 responded. Check the cable or wake the keyboard on its receiver, and close the AULA utility."
+        } else {
+            "No F75 responded. Check the cable or wake the keyboard on its receiver."
+        }
+        .into()
     })
 }
 
